@@ -1,0 +1,16 @@
+services:
+  app:
+    build: .
+    image: visa-docker-app:local
+    environment:
+      PYTHONUNBUFFERED: "1"
+      # Serveur PyVISA-proxy sur Windows (voir README). Docker Desktop : host.docker.internal.
+      PYVISA_PROXY: ${PYVISA_PROXY:-host.docker.internal:5000}
+      # Ressource telle qu'affichée dans NI MAX / list_resources côté Windows, ex. ASRL1::INSTR
+      VISA_RESOURCE: ${VISA_RESOURCE:-}
+      VISA_TIMEOUT_MS: ${VISA_TIMEOUT_MS:-10000}
+      # Optionnel : uniquement si vous n'utilisez pas PYVISA_PROXY (@py direct ou lib IVI).
+      # PYVISA_LIBRARY: ""
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Pour open interactif : docker compose run --rm -it app open "ASRL1::INSTR"

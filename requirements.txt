@@ -1,0 +1,4 @@
+# Client Docker : backend @proxy (PyVISA-proxy sur l’hôte Windows) ou @py (ex. TCPIP::…::SOCKET).
+pyvisa>=1.14.0,<2
+pyvisa-py>=0.7.0
+pyvisa-proxy>=0.1.3

@@ -1,0 +1,10 @@
+.git
+.gitignore
+README.md
+CAHIER_DES_CHARGES_VISA_DOCKER.md
+**/__pycache__
+**/*.pyc
+.venv
+venv
+.env
+*.md

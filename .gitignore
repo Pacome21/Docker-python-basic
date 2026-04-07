@@ -1,7 +1,3 @@
-# Paquets NI-VISA Linux pour le build Docker (téléchargement compte ni.com)
-ni-visa*.deb
-ni-visa_*.deb
-
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]

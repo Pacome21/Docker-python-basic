@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """
-Ouvre ou ferme (cycle court) une ressource VISA série via NI-VISA Server (ex. visa://hôte/ASRL1::INSTR).
-À exécuter dans un environnement disposant du runtime NI-VISA Linux (image Docker du projet).
+Ouvre ou ferme (cycle court) une ressource VISA série via PyVISA-proxy.
+
+Le conteneur n’embarque pas NI-VISA : définir PYVISA_PROXY (hôte:port du serveur
+proxy sur Windows) et passer la ressource telle qu’elle apparaît côté Windows,
+ex. ASRL1::INSTR — pas de chaîne visa:// vers NI-VISA Server depuis Linux.
 """
 
 from __future__ import annotations
@@ -18,15 +21,22 @@ from pyvisa.resources import Resource
 
 
 def build_resource_manager() -> pyvisa.ResourceManager:
-    """Construit le ResourceManager : PYVISA_LIBRARY, @ni, puis détection automatique."""
+    """
+    Backend PyVISA :
+    - PYVISA_PROXY=hôte:port → ResourceManager("hôte:port@proxy") ;
+    - PYVISA_LIBRARY → chemin ou alias explicite ;
+    - sinon @py (instruments locaux au conteneur ou TCPIP::…::SOCKET, etc.).
+    """
+    proxy = os.environ.get("PYVISA_PROXY", "").strip()
+    if proxy:
+        backend = proxy if proxy.endswith("@proxy") else f"{proxy}@proxy"
+        return pyvisa.ResourceManager(backend)
+
     lib = os.environ.get("PYVISA_LIBRARY", "").strip()
     if lib:
         return pyvisa.ResourceManager(lib)
-    try:
-        return pyvisa.ResourceManager("@ni")
-    except OSError:
-        pass
-    return pyvisa.ResourceManager()
+
+    return pyvisa.ResourceManager("@py")
 
 
 def cmd_open(resource: str, timeout_ms: int) -> int:
@@ -47,12 +57,21 @@ def cmd_open(resource: str, timeout_ms: int) -> int:
         if hasattr(inst, "timeout"):
             inst.timeout = timeout_ms
         print(f"Session ouverte: {resource}", file=sys.stderr)
+        proxy_hint = os.environ.get("PYVISA_PROXY", "").strip()
+        if proxy_hint:
+            print(f"  (backend PyVISA-proxy: {proxy_hint})", file=sys.stderr)
         print("Envoyez SIGINT (Ctrl+C) ou SIGTERM pour fermer.", file=sys.stderr)
         while not stop:
             time.sleep(0.2)
         return 0
     except VisaIOError as e:
         print(f"Erreur VISA: {e}", file=sys.stderr)
+        if not os.environ.get("PYVISA_PROXY", "").strip():
+            print(
+                "Note: sans PYVISA_PROXY, le backend @py ne voit pas le COM Windows. "
+                "Voir README (PyVISA-proxy sur l’hôte).",
+                file=sys.stderr,
+            )
         return 1
     finally:
         if inst is not None:
@@ -64,7 +83,7 @@ def cmd_open(resource: str, timeout_ms: int) -> int:
 
 
 def cmd_close(resource: str, timeout_ms: int) -> int:
-    """Cycle court: ouverture puis fermeture immédiate (test de libération / connectivité)."""
+    """Cycle court: ouverture puis fermeture immédiate (test de connectivité / libération)."""
     rm = build_resource_manager()
     inst: Resource | None = None
     try:
@@ -75,6 +94,11 @@ def cmd_close(resource: str, timeout_ms: int) -> int:
         return 0
     except VisaIOError as e:
         print(f"Erreur VISA: {e}", file=sys.stderr)
+        if not os.environ.get("PYVISA_PROXY", "").strip():
+            print(
+                "Note: sans PYVISA_PROXY, le backend @py ne voit pas le COM Windows.",
+                file=sys.stderr,
+            )
         return 1
     finally:
         if inst is not None:
@@ -103,8 +127,8 @@ def resolve_resource(args: argparse.Namespace) -> str | None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Ouvre ou ferme (cycle court) un port série VISA distant (NI-VISA Server), "
-            "ex. visa://monpc/ASRL1::INSTR"
+            "Ouvre ou ferme (cycle court) un port série via PyVISA-proxy depuis Docker. "
+            "Ressource typique côté Windows : ASRL1::INSTR (pas visa:// depuis le conteneur)."
         )
     )
     parser.add_argument(
@@ -121,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     p_open.add_argument(
         "resource",
         nargs="?",
-        help="Chaîne ressource VISA (sinon variable d'environnement VISA_RESOURCE)",
+        help="Ressource VISA côté proxy (sinon variable d'environnement VISA_RESOURCE)",
     )
 
     p_close = sub.add_parser(
@@ -131,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
     p_close.add_argument(
         "resource",
         nargs="?",
-        help="Chaîne ressource VISA (sinon VISA_RESOURCE)",
+        help="Ressource VISA (sinon VISA_RESOURCE)",
     )
 
     args = parser.parse_args(argv)

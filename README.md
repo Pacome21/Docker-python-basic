@@ -1,27 +1,55 @@
-# Application Python (Docker) — session VISA série via NI-VISA Server
+# Application Python (Docker) — session VISA série via **PyVISA-proxy**
 
-Conteneur **Linux Ubuntu** avec **PyVISA** et le **runtime NI-VISA pour Linux**. Depuis Docker, ouverture / fermeture d’une ressource du type `visa://<hôte>/ASRLn::INSTR` en s’appuyant sur **VISA Server** installé sur une machine **Windows** (NI-VISA Runtime).
+Conteneur **Debian 13 (Trixie)** avec **PyVISA**, **PyVISA-py** et **PyVISA-proxy** (côté client). **Aucun NI-VISA / pilote `.deb` dans l’image.**
+
+Le port COM est attaché **sur Windows** (NI-VISA ou PyVISA-py en local). Un **serveur PyVISA-proxy** sur cette machine expose les ressources (ex. `ASRL1::INSTR`) sur le réseau ; le conteneur s’y connecte avec `PYVISA_PROXY=hôte:port`.
+
+Les chaînes **`visa://machine/ASRL1::INSTR`** (NI-VISA Server distant) **ne sont pas** utilisées depuis Linux avec cette architecture : le client parle au **proxy**, pas au protocole NI `visa://`.
 
 ## Prérequis côté Windows
 
-- **NI-VISA Runtime** et **VISA Server** actifs (National Instruments).
-- La ressource série (ex. `ASRL1::INSTR` liée à COM1) visible dans **NI MAX** ou équivalent.
-- **Pare-feu** : autoriser le trafic entrant vers le service VISA Server depuis le réseau atteint par Docker (port à confirmer pour votre version NI, souvent documenté aux alentours du port **35338** TCP — vérifiez la documentation NI-VISA correspondant à votre installation).
-- Le nom d’hôte utilisé dans `visa://...` doit être **joignable et résolu** depuis le conteneur (DNS, nom NetBIOS si applicable, ou adresse IP).
+1. **Python** avec `pip install pyvisa pyvisa-proxy` (et le backend qui ouvre réellement le COM : en général **NI-VISA Runtime** installé sur la même machine, ou PyVISA-py + port série accessible).
+2. La ressource série (ex. `ASRL1::INSTR` pour COM1) visible dans **NI MAX** ou via `list_resources()` en local.
+3. Démarrer le serveur proxy (port à ouvrir au pare-feu Windows), par exemple :
 
-## Prérequis pour construire l’image
+   ```text
+   pyvisa_proxy --port 5000
+   ```
 
-1. Télécharger **NI-VISA pour Linux** (fichier **.deb**, architecture x64) depuis [NI-VISA — Downloads](https://www.ni.com/en-us/support/downloads/drivers/download.ni-visa.html) (compte NI requis).
-2. Copier **exactement un** fichier `.deb` compatible dans la racine du dépôt, avec un nom correspondant au motif **`ni-visa*.deb`** (par exemple `ni-visa_24.8.0.49152-0+f123_amd64.deb`, nom indicatif).
-3. **Versions** : privilégier une version NI-VISA Linux **proche** de celle du runtime Windows pour limiter les problèmes de compatibilité client/serveur.
+   Avec port RPC différent :
 
-Les fichiers `ni-visa*.deb` sont ignorés par Git (voir `.gitignore`) pour éviter de committer de gros binaires.
+   ```text
+   pyvisa_proxy --port 5000 --rpc-port 5001
+   ```
 
-## Construction et exécution
+   Si le serveur utilise PyVISA-py au lieu de NI-VISA sur Windows :
+
+   ```text
+   pyvisa_proxy --port 5000 --backend "@py"
+   ```
+
+   Documentation : [PyVISA-proxy — serveur](https://pyvisa-proxy.readthedocs.io/en/stable/server.html).
+
+4. **Pare-feu** : autoriser le trafic TCP entrant sur le **port de synchronisation** (ex. `5000`) et, si utilisé, le **`--rpc-port`** depuis le sous-réseau où tournent les conteneurs.
+
+## Construction de l’image (sans .deb NI)
+
+Plus besoin de copier `ni-visa*.deb` dans le dépôt.
 
 ```bash
 docker compose build
 ```
+
+## Exécution
+
+Variables utiles (voir [`docker-compose.yml`](docker-compose.yml)) :
+
+| Variable | Rôle |
+|----------|------|
+| `PYVISA_PROXY` | `hôte:port` du serveur sur Windows (défaut compose : `host.docker.internal:5000`) |
+| `VISA_RESOURCE` | Ressource par défaut si l’argument est omis (ex. `ASRL1::INSTR`) |
+| `VISA_TIMEOUT_MS` | Timeout en ms (défaut `10000`) |
+| `PYVISA_LIBRARY` | Rare : autre backend PyVISA si vous n’utilisez pas le proxy |
 
 Affichage de l’aide :
 
@@ -31,73 +59,52 @@ docker compose run --rm app
 
 ### Sous-commande `open`
 
-Ouvre la session VISA et la maintient jusqu’à **Ctrl+C** (SIGINT) ou arrêt du conteneur (SIGTERM) ; la session est fermée dans un `finally`.
-
-Remplacez la ressource par la vôtre. Avec **Docker Desktop** sur Windows, l’hôte peut souvent être atteint sous **`host.docker.internal`** :
+Ouvre la session jusqu’à **Ctrl+C** ou arrêt du conteneur ; fermeture propre dans un `finally`.
 
 ```bash
-docker compose run --rm -it app open "visa://host.docker.internal/ASRL1::INSTR"
+docker compose run --rm -it app open "ASRL1::INSTR"
 ```
 
-Si votre serveur expose le nom d’ordinateur VISA (ex. `L-970-00-12`) et que ce nom est résolu depuis le réseau Docker :
+Si le proxy n’est pas sur l’hôte Docker par défaut :
 
 ```bash
-docker compose run --rm -it app open "visa://L-970-00-12/ASRL1::INSTR"
+set PYVISA_PROXY=192.168.1.10:5000
+docker compose run --rm -it app open "ASRL1::INSTR"
 ```
 
 ### Sous-commande `close`
 
-Réalise un **cycle court** : ouverture immédiate puis fermeture (test de connectivité et de bonne libération sans laisser de processus bloquant).
+Cycle court : ouverture puis fermeture immédiate.
 
 ```bash
-docker compose run --rm app close "visa://host.docker.internal/ASRL1::INSTR"
+docker compose run --rm app close "ASRL1::INSTR"
 ```
 
-### Variables d’environnement
-
-| Variable | Rôle |
-|----------|------|
-| `VISA_RESOURCE` | Ressource par défaut si l’argument positionnel est omis |
-| `VISA_TIMEOUT_MS` | Timeout VISA en millisecondes (défaut : `10000`) |
-| `PYVISA_LIBRARY` | Chemin explicite vers la bibliothèque VISA NI si la détection échoue |
-
-Exemple avec ressource dans l’environnement :
+### Exemple avec `VISA_RESOURCE`
 
 ```bash
-set VISA_RESOURCE=visa://host.docker.internal/ASRL1::INSTR
+set VISA_RESOURCE=ASRL1::INSTR
 docker compose run --rm -it app open
 ```
 
-Sous Linux/macOS, utilisez `export` à la place de `set`.
+Sous Linux/macOS : `export VISA_RESOURCE=...`
 
-### Backend VISA (`PYVISA_LIBRARY`)
+## Mode sans proxy (`@py` uniquement)
 
-Le script essaye dans l’ordre : **`PYVISA_LIBRARY`** (si définie), puis le backend **`@ni`**, puis la **détection automatique** de PyVISA.
-
-Si l’import ou l’ouverture échoue avec une erreur de type *Cannot find VISA library* :
-
-1. Vérifiez que l’installation du `.deb` s’est bien déroulée pendant le build.
-2. Dans l’image (en neutralisant l’`ENTRYPOINT` du service) :  
-   `docker compose run --rm --entrypoint python app -c "import pyvisa; print(pyvisa.ResourceManager('@ni'))"`  
-   ou recherchez la bibliothèque :  
-   `docker compose run --rm --entrypoint sh app -c "find /usr -name '*visa*.so' 2>/dev/null | head -20"`  
-3. Définissez `PYVISA_LIBRARY` dans `docker-compose.yml` (section `environment`) ou sur la ligne de commande vers le fichier `.so` approprié (le chemin exact dépend de la version NI installée).
+Si **`PYVISA_PROXY`** est vide **et** **`PYVISA_LIBRARY`** non utilisé, le script utilise le backend **`@py`**. C’est adapté à une ressource accessible en **TCP brut** depuis le conteneur, par exemple **`TCPIP::hôte::port::SOCKET`**, pas à un COM Windows sans pont réseau.
 
 ## Développement local hors Docker (optionnel)
 
-Sur une machine Linux disposant déjà de NI-VISA et de Python, vous pouvez utiliser un **environnement virtuel** :
-
 ```bash
 python3 -m venv .venv
-.venv\Scripts\activate
-# ou : source .venv/bin/activate
+# Windows : .venv\Scripts\activate
 pip install -r requirements.txt
-python visa_serial_session.py close "visa://hôte/ASRL1::INSTR"
+set PYVISA_PROXY=127.0.0.1:5000
+python visa_serial_session.py close ASRL1::INSTR
 ```
-
-Sous Windows, le script peut fonctionner avec PyVISA + NI-VISA local, mais le scénario cible du dépôt est le **client Linux dans Docker** vers **VISA Server sur Windows**.
 
 ## Limites
 
-- Deux exécutions `docker compose run` distinctes ne partagent pas un même handle VISA : la commande **`close`** ne peut pas fermer la session d’un autre processus ; elle exécute un cycle ouverture / fermeture dans **la même** invocation.
-- Le trafic applicatif série (baud rate, etc.) hors ouverture/fermeture n’est pas configuré dans cette version (voir le cahier des charges).
+- **`close`** en un second `docker compose run` ne ferme pas le handle d’une session **`open`** encore active dans un autre processus ; c’est un cycle ouverture / fermeture local à cette invocation.
+- Baud rate et autres attributs série se règlent comme en PyVISA **local**, côté code qui manipule la ressource ; le proxy relaie en principe ces réglages vers la session Windows (selon version PyVISA-proxy).
+- **NI-VISA Server** (`visa://...`) côté client Linux n’est pas requis ni supporté par ce dépôt : architecture **PyVISA-proxy** uniquement.
